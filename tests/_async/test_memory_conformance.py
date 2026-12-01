@@ -35,6 +35,7 @@ from calendaring import (
     BackendError,
     BrokenObject,
     Component,
+    Event,
     Feature,
     Item,
     ListingLimitError,
@@ -46,7 +47,8 @@ from calendaring import (
     VerificationError,
 )
 from calendaring._async.conformance import snapshot
-from calendaring.loss import LossPolicy
+from calendaring._mapping import OWN_X_PROPERTIES, Change
+from calendaring.loss import ALLOW, LossPolicy
 from calendaring.memory import (
     FEED,
     FULL,
@@ -170,6 +172,87 @@ MAPPED_KEEPING_UIDS = Profile(
 class TestMappedKeepingUidsProfile(AsyncConformance):
     async def open_backend(self) -> AsyncBackend:
         return AsyncMemoryBackend(profile=MAPPED_KEEPING_UIDS)
+
+
+NO_PASSTHROUGH = Profile(
+    "no-passthrough", {**FULL.capabilities, Feature.PROPERTIES_PASSTHROUGH: Support.UNSUPPORTED}, FULL.components
+)
+
+
+class StripsXProperties(AsyncMemoryCollection):
+    """Drops every X- property but the library's own, also from the alarms it keeps, as it declares."""
+
+    @staticmethod
+    def _stripped(calendar: icalendar.Calendar, wire: bytes | None) -> icalendar.Calendar:
+        calendar = icalendar.Calendar.from_ical(wire) if wire is not None else copy.deepcopy(calendar)
+        for component in calendar.walk():
+            if component.name in ("VEVENT", "VTODO", "VJOURNAL", "VALARM"):
+                for name in [n for n in component if n.startswith("X-") and n not in OWN_X_PROPERTIES]:
+                    del component[name]
+        return calendar
+
+    async def _create(self, calendar: icalendar.Calendar, *, native_id: str | None, wire: bytes | None) -> StoredObject:
+        return await super()._create(self._stripped(calendar, wire), native_id=native_id, wire=None)
+
+    async def _update(
+        self, native_id: str, calendar: icalendar.Calendar, *, etag: str | None, wire: bytes | None
+    ) -> StoredObject:
+        return await super()._update(native_id, self._stripped(calendar, wire), etag=etag, wire=None)
+
+
+class StripsXPropertiesBackend(AsyncMemoryBackend):
+    collection_class = StripsXProperties
+
+
+class TestNoPassthroughProfile(AsyncConformance):
+    """Keeps alarms but no X- properties, on them or on the item (properties.passthrough unsupported)."""
+
+    async def open_backend(self) -> AsyncBackend:
+        return StripsXPropertiesBackend(profile=NO_PASSTHROUGH)
+
+
+class PlansAlarmXPropertiesKept(StripsXProperties):
+    """Sends the X- properties on an alarm as they are, as the loss plan once did."""
+
+    def _plan_losses(self, component: icalendar.Component) -> list[Change]:
+        alarms = [c for c in component.subcomponents if c.name == "VALARM"]
+        return [
+            (loss, apply)
+            for loss, apply in super()._plan_losses(component)
+            if not any(alarm.get(loss.property) is loss.sent for alarm in alarms)
+        ]
+
+
+async def snoozed_event(collection: AsyncCollection) -> AsyncItem:
+    """An event stored with an alarm, which then gets an X- property of its own, unsaved."""
+    event = Event.new(summary="snoozed", start=datetime(2026, 11, 3, 9, tzinfo=UTC))
+    alarm = icalendar.Alarm()
+    alarm.add("ACTION", "DISPLAY")
+    alarm.add("DESCRIPTION", "soon")
+    alarm.add("TRIGGER", timedelta(minutes=-30))
+    event.component.add_component(alarm)
+    stored = await collection.add(event, verify=True)
+    stored.component.subcomponents[0].add("X-SNOOZE", "PT5M")
+    return stored
+
+
+async def test_an_update_drops_alarm_x_properties_as_declared() -> None:
+    collection = await StripsXPropertiesBackend(profile=NO_PASSTHROUGH).collection("default")
+    stored = await snoozed_event(collection)
+    await stored.save(loss=ALLOW, verify=True)
+    [alarm] = (await collection.reload(stored)).component.subcomponents
+    assert "X-SNOOZE" not in alarm
+
+
+async def test_an_update_catches_alarm_x_properties_the_plan_kept() -> None:
+    """The backend strips on update as on create, so verify sees what a plan that misses alarms sends."""
+
+    class Backend(AsyncMemoryBackend):
+        collection_class = PlansAlarmXPropertiesKept
+
+    stored = await snoozed_event(await Backend(profile=NO_PASSTHROUGH).collection("default"))
+    with pytest.raises(VerificationError):
+        await stored.save(verify=True)
 
 
 # Three more profiles, for the branches the four above leave out.

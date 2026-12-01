@@ -338,13 +338,17 @@ BAD_TODO = (  # DUE:2026-10-20 is not a valid DATE; some client wrote it
 
 @pytest.fixture
 async def radicale_collection(radicale_server: Any) -> AsyncIterator[AsyncCollection]:
-    """On Radicale, caldav filters every search result itself: it has no case-sensitive text search."""
+    """Radicale, declared without case-sensitive text search, so caldav filters every search result itself.
+
+    Radicale has it since 3.9.0, and caldav's hints say so from the release after 3.7.0.
+    """
+    features = {**radicale_server.config["features"], "search.text.case-sensitive": {"support": "unsupported"}}
     backend = await AsyncBackend.open(
         radicale_server.url,
         kind="caldav",
         username=radicale_server.username,
         password=radicale_server.password,
-        features=radicale_server.config["features"],
+        features=features,
     )
     async with backend:
         made = await backend.create_collection("backend-tests", components=(Component.TASK,))

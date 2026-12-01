@@ -1,0 +1,1 @@
+Where ``properties.passthrough`` is ``unsupported``, the X- properties on an alarm the backend keeps are reported as lost too, and ``verify=True`` no longer fails on a backend that drops them as it declares.

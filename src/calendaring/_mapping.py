@@ -188,19 +188,24 @@ def _alarm_losses(component: icalendar.Component, capabilities: Capabilities) ->
     return [(Loss("VALARM", sent, None), apply)]
 
 
+def _is_foreign_x(name: str) -> bool:
+    """An X- property that is not the library's own: what a backend without passthrough drops."""
+    return name.startswith("X-") and name not in OWN_X_PROPERTIES
+
+
 def plan_losses(component: icalendar.Component, capabilities: Capabilities) -> list[Change]:
     """The losses writing ``component`` would cause, each with the edit that applies it."""
     changes: list[Change] = _alarm_losses(component, capabilities)
+    drops_x = capabilities.level(Feature.PROPERTIES_PASSTHROUGH) is Support.UNSUPPORTED
+    if drops_x and capabilities.level(Feature.ALARMS) is not Support.UNSUPPORTED:  # else the alarms go anyway
+        for alarm in (c for c in component.subcomponents if c.name == "VALARM"):
+            changes.extend((Loss(n, alarm[n], None), _drop(alarm, n)) for n in list(alarm) if _is_foreign_x(n))
     is_task = component.name == "VTODO"
     table = ANY_COMPONENT | TASK_ONLY if is_task else ANY_COMPONENT
     for name in list(component):
         feature = table.get(name)
         if feature is None:
-            if (
-                name.startswith("X-")
-                and name not in OWN_X_PROPERTIES
-                and capabilities.level(Feature.PROPERTIES_PASSTHROUGH) is Support.UNSUPPORTED
-            ):
+            if drops_x and _is_foreign_x(name):
                 changes.append((Loss(name, component[name], None), _drop(component, name)))
             continue
         level = capabilities.level(feature)
