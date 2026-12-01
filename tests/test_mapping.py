@@ -432,3 +432,14 @@ def test_a_retired_x_pycal_property_is_lost_like_any_other_x_property() -> None:
     losses, component = planned(task, {Feature.PROPERTIES_PASSTHROUGH: Support.UNSUPPORTED})
     assert losses == ["X-PYCAL-PLANNED-START"]
     assert "X-PYCAL-TIMER-START" in component
+
+
+def test_x_properties_on_an_alarm_are_lost_where_x_properties_are_dropped() -> None:
+    """properties.passthrough covers the alarms too: a backend keeping them drops their X- properties."""
+    event = with_alarm(Event.new(summary="x", start=datetime(2026, 11, 3, 9, tzinfo=UTC)))
+    event.component.subcomponents[0].add("X-SNOOZE", "PT5M")
+    losses, component = planned(event, {Feature.PROPERTIES_PASSTHROUGH: Support.UNSUPPORTED})
+    assert losses == ["X-SNOOZE"]
+    [alarm] = component.subcomponents
+    assert "X-SNOOZE" not in alarm
+    assert "TRIGGER" in alarm
